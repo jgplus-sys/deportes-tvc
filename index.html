@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Reproductor en Vivo</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #0a0a0f;
+      color: #f3f4f6;
+      font-family: system-ui, -apple-system, sans-serif;
+      overflow: hidden;
+    }
+    .player-wrapper {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #000;
+    }
+    video {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      background: #000;
+    }
+    /* Barra superior flotante */
+    .top-bar {
+      position: absolute;
+      top: 12px;
+      left: 12px;
+      right: 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      pointer-events: none;
+      z-index: 10;
+    }
+    .live-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(15, 15, 25, 0.8);
+      border: 1px solid rgba(168, 85, 247, 0.5);
+      padding: 5px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.5px;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #ef4444;
+      animation: pulse 1.4s infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.3; }
+    }
+    .quality-select {
+      pointer-events: auto;
+      background: rgba(15, 15, 25, 0.85);
+      color: #f3f4f6;
+      border: 1px solid rgba(234, 179, 8, 0.5);
+      border-radius: 8px;
+      padding: 5px 8px;
+      font-size: 12px;
+      outline: none;
+      cursor: pointer;
+    }
+    /* Estado / Errores */
+    .status-overlay {
+      position: absolute;
+      inset: 0;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      background: rgba(10, 10, 15, 0.88);
+      text-align: center;
+      padding: 20px;
+      z-index: 20;
+    }
+    .status-overlay.active { display: flex; }
+    .btn-retry {
+      background: linear-gradient(135deg, #7e22ce, #eab308);
+      color: #fff;
+      border: none;
+      padding: 9px 18px;
+      border-radius: 8px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div class="player-wrapper">
+    <div class="top-bar">
+      <div class="live-badge"><span class="dot"></span> EN VIVO</div>
+      <select id="qualitySelect" class="quality-select" style="display:none;">
+        <option value="-1">Calidad: Auto</option>
+      </select>
+    </div>
+
+    <video id="video" controls autoplay muted playsinline></video>
+
+    <div id="statusOverlay" class="status-overlay">
+      <p id="statusText">Cargando transmisión...</p>
+      <button id="retryBtn" class="btn-retry" style="display:none;">Reintentar</button>
+    </div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1"></script>
+  <script>
+    const video = document.getElementById('video');
+    const qualitySelect = document.getElementById('qualitySelect');
+    const statusOverlay = document.getElementById('statusOverlay');
+    const statusText = document.getElementById('statusText');
+    const retryBtn = document.getElementById('retryBtn');
+
+    // Lee ?url=... desde la barra de direcciones o usa una URL por defecto
+    const params = new URLSearchParams(window.location.search);
+    const streamUrl = params.get('url') || 'https://streaming.onnethn.com/DEPORTES_TVC/playlist.m3u8';
+
+    let hls = null;
+
+    function showStatus(msg, canRetry = false) {
+      statusText.textContent = msg;
+      retryBtn.style.display = canRetry ? 'inline-block' : 'none';
+      statusOverlay.classList.add('active');
+    }
+
+    function hideStatus() {
+      statusOverlay.classList.remove('active');
+    }
+
+    function initPlayer() {
+      hideStatus();
+      if (hls) {
+        hls.destroy();
+        hls = null;
+      }
+
+      if (Hls.isSupported()) {
+        hls = new Hls({
+          enableWorker: true,
+          lowLatencyMode: true,
+          backBufferLength: 30,
+          maxBufferLength: 20,
+          maxMaxBufferLength: 40,
+          manifestLoadingMaxRetry: 4,
+          levelLoadingMaxRetry: 4,
+          fragLoadingMaxRetry: 6
+        });
+
+        hls.loadSource(streamUrl);
+        hls.attachMedia(video);
+
+        hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
+          hideStatus();
+          // Rellena el selector de calidades si el m3u8 tiene múltiples resoluciones
+          if (data.levels && data.levels.length > 1) {
+            qualitySelect.innerHTML = '<option value="-1">Calidad: Auto</option>';
+            data.levels.forEach((lvl, idx) => {
+              const label = lvl.height ? `${lvl.height}p` : `Nivel ${idx + 1}`;
+              const opt = document.createElement('option');
+              opt.value = idx;
+              opt.textContent = label;
+              qualitySelect.appendChild(opt);
+            });
+            qualitySelect.style.display = 'block';
+          }
+          video.play().catch(() => {});
+        });
+
+        hls.on(Hls.Events.ERROR, (_, data) => {
+          if (data.fatal) {
+            switch (data.type) {
+              case Hls.ErrorTypes.NETWORK_ERROR:
+                showStatus('Reconectando señal...', false);
+                hls.startLoad();
+                break;
+              case Hls.ErrorTypes.MEDIA_ERROR:
+                hls.recoverMediaError();
+                break;
+              default:
+                showStatus('No se pudo cargar la señal (OFFLINE o bloqueada por CORS).', true);
+                hls.destroy();
+                break;
+            }
+          }
+        });
+      } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+        // Soporte nativo (Safari / iOS)
+        video.src = streamUrl;
+        video.addEventListener('loadedmetadata', () => {
+          hideStatus();
+          video.play().catch(() => {});
+        });
+        video.addEventListener('error', () => {
+          showStatus('Error al reproducir el stream en este dispositivo.', true);
+        });
+      } else {
+        showStatus('Tu navegador no soporta reproducción HLS.', false);
+      }
+    }
+
+    qualitySelect.addEventListener('change', (e) => {
+      if (hls) {
+        hls.currentLevel = parseInt(e.target.value, 10);
+      }
+    });
+
+    retryBtn.addEventListener('click', initPlayer);
+
+    initPlayer();
+  </script>
+</body>
+</html>
